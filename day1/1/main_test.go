@@ -1,43 +1,15 @@
 package main
 
 import (
-	"os"
-	"strings"
 	"testing"
+
+	"github.com/L1ghtBeam/advent-of-code-2026/internal/util"
 )
 
-func TestSample(t *testing.T) {
-	sample, err := os.Open("testdata/sample.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var output strings.Builder
-	err = solve(sample, &output)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ans := strings.TrimSuffix(output.String(), "\n")
-	if ans != "186276" {
-		t.Fatal("expected 186276 got", ans)
-	}
+func TestSample01P1(t *testing.T) {
+	util.TestSolution(t, solve, "../testdata/example.txt", "186276")
 }
 
-func TestInput(t *testing.T) {
-	sample, err := os.Open("testdata/input.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var output strings.Builder
-	err = solve(sample, &output)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ans := strings.TrimSuffix(output.String(), "\n")
-	if ans != "236505828" {
-		t.Fatal("expected 186276 got", ans)
-	}
+func TestInput01P1(t *testing.T) {
+	util.TestSolution(t, solve, "../testdata/input.txt", "236505828")
 }
