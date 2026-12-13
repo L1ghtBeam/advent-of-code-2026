@@ -3,18 +3,40 @@ package util
 import (
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-func TestSolution(t *testing.T, f func(io.Reader, io.Writer) error, input string, solution string) {
-	sample, err := os.Open(input)
+func TestFileInput(t *testing.T, f func(io.Reader, io.Writer) error, input_file string, solution string) {
+	r, err := os.Open(input_file)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	testSolution(t, f, r, solution)
+}
+
+func TestShortInput(t *testing.T, f func(io.Reader, io.Writer) error, input string, solution string) {
+	testSolution(t, f, strings.NewReader(input), solution)
+}
+
+func TestManyInputs(t *testing.T, f func(io.Reader, io.Writer) error, inputs []string, solutions []string) {
+	if len(inputs) != len(solutions) {
+		t.Fatal("Length of inputs does not match solutions")
+	}
+
+	for i := range len(inputs) {
+		tester := func(t *testing.T) {
+			TestShortInput(t, f, inputs[i], solutions[i])
+		}
+		t.Run(strconv.Itoa(i), tester)
+	}
+}
+
+func testSolution(t *testing.T, f func(io.Reader, io.Writer) error, r io.Reader, solution string) {
 	var output strings.Builder
-	err = f(sample, &output)
+	err := f(r, &output)
 	if err != nil {
 		t.Fatal(err)
 	}
