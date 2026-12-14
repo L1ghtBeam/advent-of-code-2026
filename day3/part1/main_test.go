@@ -55,3 +55,7 @@ func testDirWithAns(t *testing.T, directory string, ans string) {
 		t.Run(fmt.Sprintf("%v-%d", ans, i), tester)
 	}
 }
+
+func TestInput(t *testing.T) {
+	util.TestFileInput(t, solve, "../testdata/input.txt", "355")
+}

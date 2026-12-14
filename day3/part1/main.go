@@ -2,10 +2,10 @@ package main
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 )
 
@@ -13,63 +13,48 @@ const tree byte = '#'
 
 type vec struct{ Row, Column int }
 
-func get(grid [][]byte, x vec) (byte, error) {
+func isTree(grid [][]byte, x vec) bool {
 	if x.Row < 0 || x.Row >= len(grid) {
-		return 0, errors.New("out of range")
+		return false
 	}
 	row := grid[x.Row]
 
 	if x.Column < 0 || x.Column >= len(row) {
-		return 0, errors.New("out of range")
+		return false
 	}
 
-	return row[x.Column], nil
+	return row[x.Column] == tree
 }
 
-func isTree(grid [][]byte, x vec) bool {
-	b, err := get(grid, x)
-	return err == nil && b == tree
-}
-
-// given two tree locations in the same row, check if this forms a square
-func isSquare(grid [][]byte, x1, x2 vec) (bool, error) {
-	if x1.Row != x2.Row || x2.Column <= x1.Column {
-		return false, errors.New("invalid locations")
-	}
-
-	sideLength := x2.Column - x1.Column
-	x3 := vec{x1.Row + sideLength, x1.Column}
-	x4 := vec{x2.Row + sideLength, x2.Column}
-	return isTree(grid, x3) && isTree(grid, x4), nil
-}
-
-func countSquares(grid [][]byte) (int, error) {
+func countSquares(grid [][]byte) int {
 	count := 0
-	for r, row := range grid {
-		for c1, b := range row {
-			if b != tree {
-				continue
-			}
-
-			x1 := vec{r, c1}
-			for c2 := c1 + 1; c2 < len(row); c2++ {
-				x2 := vec{r, c2}
-				if !isTree(grid, x2) {
-					continue
-				}
-
-				yes, err := isSquare(grid, x1, x2)
-				if err != nil {
-					return 0, err
-				}
-				if yes {
-					count += 1
-				}
-
-			}
+	M, N := len(grid), len(grid[0])
+	for r := range M - 1 {
+		for c := range N - 1 {
+			x := vec{r, c}
+			count += countSquaresFromCorner(grid, x)
 		}
 	}
-	return count, nil
+	return count
+}
+
+func countSquaresFromCorner(grid [][]byte, corner vec) int {
+	if !isTree(grid, corner) {
+		return 0
+	}
+
+	count := 0
+
+	M, N := len(grid), len(grid[0])
+	maxSize := min(M-corner.Row-1, N-corner.Column-1)
+	for i := 1; i <= maxSize; i++ {
+		if isTree(grid, vec{corner.Row + i, corner.Column}) &&
+			isTree(grid, vec{corner.Row, corner.Column + i}) &&
+			isTree(grid, vec{corner.Row + i, corner.Column + i}) {
+			count += 1
+		}
+	}
+	return count
 }
 
 func solve(r io.Reader, w io.Writer) error {
@@ -77,16 +62,13 @@ func solve(r io.Reader, w io.Writer) error {
 
 	var rows [][]byte
 	for scanner.Scan() {
-		rows = append(rows, scanner.Bytes())
+		rows = append(rows, slices.Clone(scanner.Bytes()))
 	}
 	if err := scanner.Err(); err != nil {
 		return err
 	}
 
-	count, err := countSquares(rows)
-	if err != nil {
-		return err
-	}
+	count := countSquares(rows)
 
 	fmt.Fprintln(w, strconv.Itoa(count))
 	return nil
