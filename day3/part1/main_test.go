@@ -12,7 +12,7 @@ import (
 )
 
 func TestExamples(t *testing.T) {
-	testdata := filepath.Join("..", "testdata")
+	testdata := filepath.Join("testdata")
 
 	test_dirs, err := os.ReadDir(testdata)
 	if err != nil {
