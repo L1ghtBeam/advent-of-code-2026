@@ -253,10 +253,16 @@ func solve(r io.Reader, w io.Writer, given NodeVecList, ansNode Node) error {
 
 // accept "1:4,5;2:6,7" or "1:4,5 2:6,7" but not "1:4,52:6,7" or "1:4,5,2:6,7"
 // (accepts ; but don't forget to quote it on bash)
-var coordRegex = regexp.MustCompile(`(\d+):(\d+),(\d+)(?:[^\d:,]|$)`)
+var validCoordRegex = regexp.MustCompile(`^\d+:\d+,\d+([^\d:,]\d+:\d+,\d+)*$`)
+var coordRegex = regexp.MustCompile(`(\d+):(\d+),(\d+)`)
 
 func parseCoordinates(line string) (NodeVecList, error) {
 	var li NodeVecList
+
+	valid := validCoordRegex.FindString(line)
+	if len(valid) == 0 {
+		return nil, fmt.Errorf("malformed input")
+	}
 
 	all_matches := coordRegex.FindAllStringSubmatch(line, -1)
 	if len(all_matches) < 3 {
@@ -273,6 +279,8 @@ func parseCoordinates(line string) (NodeVecList, error) {
 	return li, nil
 }
 
+// arg(1) : "1:47,30 2:29,59 3:56,35" given coordinates for problem (separator may be anything but ':' ',' and any digit)
+// arg(2) : "2026" ID of the goal light
 func main() {
 	if len(os.Args) < 3 {
 		fmt.Fprintf(os.Stderr, "not enough args (need 2, got %v)\n", len(os.Args)-1)
@@ -281,7 +289,7 @@ func main() {
 
 	given, err := parseCoordinates(os.Args[1])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintf(os.Stderr, "parsing argument %q failed: %v\n", os.Args[1], err)
 		os.Exit(1)
 	}
 

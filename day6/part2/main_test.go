@@ -116,3 +116,11 @@ func TestParseGiven(t *testing.T) {
 		}
 	}
 }
+
+func TestParseInvlid(t *testing.T) {
+	givenArg := "1:11,20 2:10,223:12,20"
+	given, err := parseCoordinates(givenArg)
+	if err == nil {
+		t.Fatalf("Parse on %s returned %v when it should've failed", givenArg, given)
+	}
+}
