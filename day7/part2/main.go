@@ -4,8 +4,13 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"io"
 	"iter"
+	"math"
 	"os"
 	"regexp"
 	"strconv"
@@ -198,7 +203,7 @@ func parseInput(r io.Reader) (InstructionsMap, error) {
 	return m, nil
 }
 
-func search(instrsMap InstructionsMap, goal string) (Vec, error) {
+func searchAll(instrsMap InstructionsMap) LocationMap {
 	// map from nodes to slice of in degrees, where i is the inDeg for
 	// the ith instruction for that node.
 	inDegs := make(map[string][]int)
@@ -244,10 +249,6 @@ func search(instrsMap InstructionsMap, goal string) (Vec, error) {
 		if !ok {
 			panic("out of order error")
 		}
-
-		if n.Name == goal {
-			return v, nil
-		}
 		locMap[n.Name] = v
 
 		// find new ready nodes
@@ -265,7 +266,7 @@ func search(instrsMap InstructionsMap, goal string) (Vec, error) {
 		}
 	}
 
-	return Vec{}, errors.New("goal could not be found")
+	return locMap
 }
 
 func findInstrIndex(node string, degs []int) (InstructionIndex, bool) {
@@ -277,21 +278,88 @@ func findInstrIndex(node string, degs []int) (InstructionIndex, bool) {
 	return InstructionIndex{}, false
 }
 
-func solve(r io.Reader, w io.Writer) error {
+func drawAll(locMap LocationMap, w, wf io.Writer) error {
+	if len(locMap) < 1 {
+		return errors.New("nothing to draw")
+	}
+
+	// find boundaries
+	minX, minY, maxX, maxY := math.MaxInt, math.MaxInt, math.MinInt, math.MinInt
+	for _, v := range locMap {
+		if v.X < minX {
+			minX = v.X
+		}
+		if v.X > maxX {
+			maxX = v.X
+		}
+		if v.Y < minY {
+			minY = v.Y
+		}
+		if v.Y > maxY {
+			maxY = v.Y
+		}
+	}
+	fmt.Fprintf(w, "offset %d,%d\n", minX, minY)
+
+	img := image.NewGray(image.Rect(minX, minY, maxX, maxY))
+	draw.Draw(img, img.Bounds(), &image.Uniform{color.Gray{255}}, image.Point{}, draw.Src)
+
+	stamp := makeStamp(20)
+	for _, v := range locMap {
+		stamp(img, image.Pt(v.X, v.Y))
+	}
+
+	if err := png.Encode(wf, img); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func makeStamp(sideLength int) func(dst draw.Image, at image.Point) {
+	sprite := image.NewRGBA(image.Rect(-sideLength, -sideLength, sideLength+1, sideLength+1))
+
+	for x := -sideLength; x <= sideLength; x++ {
+		for y := -sideLength; y <= sideLength; y++ {
+			if x != 0 || y != 0 {
+				sprite.Set(x, y, color.RGBA{0, 0, 0, 255})
+			}
+		}
+	}
+
+	return func(dst draw.Image, at image.Point) {
+		r := sprite.Bounds().Add(at)
+		draw.Draw(dst, r, sprite, sprite.Bounds().Min, draw.Over)
+	}
+}
+
+func solve(r io.Reader, w, wf io.Writer) error {
 	instrsMap, err := parseInput(r)
 	if err != nil {
 		return err
 	}
-	sol, err := search(instrsMap, "X")
-	if err != nil {
+	locMap := searchAll(instrsMap)
+	if err := drawAll(locMap, w, wf); err != nil {
 		return err
 	}
-	fmt.Fprintf(w, "%d,%d\n", sol.X, sol.Y)
 	return nil
 }
 
 func main() {
-	if err := solve(os.Stdin, os.Stdout); err != nil {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "not enough arguments")
+		os.Exit(1)
+	}
+	f, err := os.Create(os.Args[1])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := solve(os.Stdin, os.Stdout, f); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := f.Close(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
