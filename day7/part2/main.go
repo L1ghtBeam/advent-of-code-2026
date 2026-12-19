@@ -2,100 +2,156 @@ package main
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
-	"image"
-	"image/color"
-	"image/draw"
-	"image/png"
 	"io"
 	"iter"
-	"math"
+	"math/big"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 )
 
-type InstructionsMap map[string][]Instruction
-type LocationMap map[string]Vec
-
-type InstructionIndex struct {
-	Name  string
-	Index int
-}
-type DependentsMap map[string][]InstructionIndex
-
-type Instruction interface {
-	Dependencies() []string
-	Compute(LocationMap) (Vec, bool)
+type BigVec struct {
+	X *big.Rat
+	Y *big.Rat
 }
 
-type Vec struct {
-	X int
-	Y int
+func (u BigVec) Add(v BigVec) {
+	u.X.Add(u.X, v.X)
+	u.Y.Add(u.Y, v.Y)
+}
+func (u BigVec) Mul(a *big.Rat) {
+	u.X.Mul(u.X, a)
+	u.Y.Mul(u.Y, a)
+}
+func (u BigVec) Clone() BigVec {
+	x := (&big.Rat{}).Set(u.X)
+	y := (&big.Rat{}).Set(u.Y)
+	return BigVec{X: x, Y: y}
 }
 
-type AtInstr struct {
-	global Vec
+type Term struct {
+	Cof *big.Rat
+	Var string
 }
 
-func (instr AtInstr) Dependencies() []string { return nil }
-func (instr AtInstr) Compute(m LocationMap) (Vec, bool) {
-	return instr.global, true
+// ax + by + ... + K; same side of the equal sign
+type LinearEq struct {
+	Terms    []Term
+	Constant BigVec
+}
+type SolutionMap map[string]*LinearEq
+
+func (eq *LinearEq) IsConstant() bool { return len(eq.Terms) == 0 }
+
+// remove the term of matching variable from the equation
+func (eq *LinearEq) RemoveTerm(variable string) {
+	for i := range len(eq.Terms) {
+		if eq.Terms[i].Var != variable {
+			continue
+		}
+		// found, replace with last elem and pop end
+		eq.Terms[i] = eq.Terms[len(eq.Terms)-1] // also fine if i is last elem, just does nothing this step
+		eq.Terms = eq.Terms[:len(eq.Terms)-1]
+		return
+	}
 }
 
-type FromInstr struct {
-	relative Vec
-	source   string
-}
+// (x...) += k*(y...)
+func (eq *LinearEq) AddMul(y LinearEq, k *big.Rat) {
+	for _, otherTerm := range y.Terms {
+		found := false
+		for i := range len(eq.Terms) {
+			if otherTerm.Var == eq.Terms[i].Var {
+				found = true
 
-func (instr FromInstr) Dependencies() []string { return []string{instr.source} }
-func (instr FromInstr) Compute(m LocationMap) (Vec, bool) {
-	sourceVec, ok := m[instr.source]
-	if !ok {
-		return Vec{}, false
+				// multiply the k part before adding, do in a temp var
+				// to not overwrite original eq.
+				scaled := &big.Rat{}
+				scaled.Mul(otherTerm.Cof, k)
+
+				eq.Terms[i].Cof.Add(eq.Terms[i].Cof, scaled)
+
+				if eq.Terms[i].Cof.Sign() != 0 {
+					break
+				}
+				// if coefficient = 0 after the add, delete the term
+				eq.Terms[i] = eq.Terms[len(eq.Terms)-1]
+				eq.Terms = eq.Terms[:len(eq.Terms)-1]
+				break
+			}
+		}
+		if !found {
+			cof := new(big.Rat).Set(otherTerm.Cof)
+			eq.Terms = append(eq.Terms, Term{
+				Cof: cof.Mul(cof, k),
+				Var: otherTerm.Var,
+			})
+		}
 	}
 
-	return Vec{sourceVec.X + instr.relative.X, sourceVec.Y + instr.relative.Y}, true
+	scaled := y.Constant.Clone()
+	scaled.Mul(k)
+	eq.Constant.Add(scaled)
 }
 
-type BetweenInstr struct {
-	source1 string
-	source2 string
+// Substitute solutions into a linear equation. Recursively calls
+// itself until the answer is constant or all variables are not yet found
+// in the solution map
+func (eq *LinearEq) Substitute(m SolutionMap) {
+	// copy terms since they will be modified
+	var terms = slices.Clone(eq.Terms)
+
+	// substitution phase
+	for _, term := range terms {
+		sol, ok := m[term.Var]
+		if !ok {
+			// unsolved
+			continue
+		}
+		// sol is a ptr to the linear equation, before adding it here
+		// lets see if it can be solved further
+
+		// should be safe against infinite recursion since:
+		// if A = X, save it as m[A] = X
+		// but then if later X = A, substitution makes it X = X, since
+		// X is not yet in the solution map, and once it enters there
+		// it cannot contain A, since A was already in the solution map
+		sol.Substitute(m)
+
+		// now substitute in to eq
+		eq.RemoveTerm(term.Var)
+		eq.AddMul(*sol, term.Cof)
+	}
 }
 
-func (instr BetweenInstr) Dependencies() []string { return []string{instr.source1, instr.source2} }
-func (instr BetweenInstr) Compute(m LocationMap) (Vec, bool) {
-	a, ok := m[instr.source1]
-	if !ok {
-		return Vec{}, false
-	}
-	b, ok := m[instr.source2]
-	if !ok {
-		return Vec{}, false
+// Given a linear equation such that ax + by + ... + k = 0,
+// solve for an arbitrary variable (such as x)
+// Returns the variable if successful or empty string
+func (eq *LinearEq) Solve() string {
+	if eq.IsConstant() {
+		return ""
 	}
 
-	return Vec{(a.X + b.X) / 2, (a.Y + b.Y) / 2}, true
-}
+	// isolate a term
+	solveTerm := eq.Terms[len(eq.Terms)-1]
+	eq.Terms = eq.Terms[:len(eq.Terms)-1]
 
-type TwiceAsFarInstr struct {
-	far   string
-	close string
-}
+	// now on other side of equal sign, so negate
+	solveTerm.Cof.Neg(solveTerm.Cof)
+	// solveTerm is now a throwaway, so reuse it to store its reciprocol
+	solveTerm.Cof.Inv(solveTerm.Cof)
 
-func (instr TwiceAsFarInstr) Dependencies() []string { return []string{instr.far, instr.close} }
-func (instr TwiceAsFarInstr) Compute(m LocationMap) (Vec, bool) {
-	f, ok := m[instr.far]
-	if !ok {
-		return Vec{}, false
+	// divide everything by coefficient to isolate the variable
+	for _, term := range eq.Terms {
+		// divide each term
+		term.Cof.Mul(term.Cof, solveTerm.Cof)
 	}
-	c, ok := m[instr.close]
-	if !ok {
-		return Vec{}, false
-	}
+	eq.Constant.Mul(solveTerm.Cof)
 
-	dir := Vec{c.X - f.X, c.Y - f.Y}
-	return Vec{c.X + dir.X, c.Y + dir.Y}, true
+	// done, now x = (by + cz + ... + k) / a
+	return solveTerm.Var
 }
 
 var regAll = regexp.MustCompile(`^([A-Z]+) is (.+)$`)
@@ -104,72 +160,48 @@ var regAt = regexp.MustCompile(`^at ([+-]?\d+),([+-]?\d+)$`)
 var regFrom = regexp.MustCompile(`^([+-]?\d+),([+-]?\d+) from ([A-Z]+)$`)
 var regBetween = regexp.MustCompile(`^between ([A-Z]+) and ([A-Z]+)$`)
 
-// would've been 10x easier to just return a list of (string, Instruction) pairs, but at least
-// I learned something
-func parseLine(line string) (iter.Seq2[string, Instruction], error) {
+// returns a linear equation = 0
+func parseLine(line string) (LinearEq, error) {
 	matches := regAll.FindStringSubmatch(line)
 	if matches == nil {
-		return nil, fmt.Errorf("failed to parse line %q", line)
+		return LinearEq{}, fmt.Errorf("failed to parse line %q", line)
 	}
 
 	name, rest := matches[1], matches[2]
+	// moving over to other side of '=' causes it to negate
+	firstTerm := Term{Var: name, Cof: big.NewRat(-1, 1)}
 	if submatches := regAt.FindStringSubmatch(rest); submatches != nil {
 		// is at
-
-		return func(yield func(string, Instruction) bool) {
-			yield(name, AtInstr{global: parseVec(submatches[1], submatches[2])})
+		return LinearEq{
+			Terms:    []Term{firstTerm},
+			Constant: parseVec(submatches[1], submatches[2]),
 		}, nil
-
 	} else if submatches := regFrom.FindStringSubmatch(rest); submatches != nil {
-		// is U,V from X
-
-		return func(yield func(string, Instruction) bool) {
-			var ok bool
-			v := parseVec(submatches[1], submatches[2])
-			ok = yield(name, FromInstr{
-				relative: v,
-				source:   submatches[3],
-			})
-			if !ok {
-				return
-			}
-			yield(submatches[3], FromInstr{
-				relative: Vec{-v.X, -v.Y},
-				source:   name,
-			})
+		// is X,Y from X
+		return LinearEq{
+			Terms: []Term{
+				firstTerm,
+				{Var: submatches[3], Cof: big.NewRat(1, 1)},
+			},
+			Constant: parseVec(submatches[1], submatches[2]),
 		}, nil
 
 	} else if submatches := regBetween.FindStringSubmatch(rest); submatches != nil {
 		// is between
-
-		return func(yield func(string, Instruction) bool) {
-			var ok bool
-			ok = yield(name, BetweenInstr{
-				source1: submatches[1],
-				source2: submatches[2],
-			})
-			if !ok {
-				return
-			}
-			ok = yield(submatches[1], TwiceAsFarInstr{
-				close: name,
-				far:   submatches[2],
-			})
-			if !ok {
-				return
-			}
-			ok = yield(submatches[2], TwiceAsFarInstr{
-				close: name,
-				far:   submatches[1],
-			})
+		return LinearEq{
+			Terms: []Term{
+				firstTerm,
+				{Var: submatches[1], Cof: big.NewRat(1, 2)},
+				{Var: submatches[2], Cof: big.NewRat(1, 2)},
+			},
+			Constant: BigVec{X: big.NewRat(0, 1), Y: big.NewRat(0, 1)},
 		}, nil
-
 	}
 
-	return nil, fmt.Errorf("failed to parse %q of line %q", rest, line)
+	return LinearEq{}, fmt.Errorf("failed to parse %q of line %q", rest, line)
 }
 
-func parseVec(x, y string) Vec {
+func parseVec(x, y string) BigVec {
 	xInt, err := strconv.Atoi(x)
 	if err != nil {
 		panic(fmt.Sprintf("%q is not a number", x))
@@ -180,186 +212,62 @@ func parseVec(x, y string) Vec {
 		panic(fmt.Sprintf("%q is not a number", y))
 	}
 
-	return Vec{X: xInt, Y: yInt}
+	return BigVec{X: big.NewRat(int64(xInt), 1), Y: big.NewRat(int64(yInt), 1)}
 }
 
-func parseInput(r io.Reader) (InstructionsMap, error) {
-	m := make(InstructionsMap)
-
+func parseInput(r io.Reader) iter.Seq2[LinearEq, error] {
 	scanner := bufio.NewScanner(r)
-	for scanner.Scan() {
-		line := scanner.Text()
-		parseIter, err := parseLine(line)
+	return func(yield func(LinearEq, error) bool) {
+		for scanner.Scan() {
+			line := scanner.Text()
+			eq, err := parseLine(line)
+			if err != nil {
+				yield(LinearEq{}, fmt.Errorf("parse error: %w", err))
+				return
+			}
+			if !yield(eq, nil) {
+				return
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			yield(LinearEq{}, fmt.Errorf("scan error: %w", err))
+		}
+	}
+}
+
+func solve(r io.Reader, w io.Writer, goal string) error {
+	solutions := make(SolutionMap)
+
+	for eq, err := range parseInput(r) {
 		if err != nil {
-			return nil, fmt.Errorf("parse error: %w", err)
+			return err
 		}
-		for name, instr := range parseIter {
-			m[name] = append(m[name], instr)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("scan error: %w", err)
-	}
-	return m, nil
-}
 
-func searchAll(instrsMap InstructionsMap) LocationMap {
-	// map from nodes to slice of in degrees, where i is the inDeg for
-	// the ith instruction for that node.
-	inDegs := make(map[string][]int)
-
-	// map from nodes to their dependMap, including i where instrs[i]
-	// contains the dependency
-	dependMap := make(DependentsMap)
-
-	// set up maps
-	for node, instrs := range instrsMap {
-		for i, instr := range instrs {
-			dependencies := instr.Dependencies()
-			inDegs[node] = append(inDegs[node], len(dependencies))
-			for _, required := range dependencies {
-				dependMap[required] = append(dependMap[required], InstructionIndex{Name: node, Index: i})
-			}
-		}
+		eq.Substitute(solutions)
+		v := eq.Solve()
+		solutions[v] = &eq
 	}
 
-	locMap := make(LocationMap)
-
-	var q []InstructionIndex
-	seen := make(map[string]bool)
-
-	// if any of the inDeg are 0, the node is ready to be calculated using
-	// the ith instruction
-	// find all nodes ready before starting (any node containing an AtInstr)
-	for n, degs := range inDegs {
-		if instrIndex, ok := findInstrIndex(n, degs); ok {
-			q = append(q, instrIndex)
-			seen[instrIndex.Name] = true
-		}
+	sol, ok := solutions[goal]
+	if !ok {
+		return fmt.Errorf("%q was not in input", goal)
+	}
+	// with all variables defined, resolve for goal
+	sol.Substitute(solutions)
+	if !sol.IsConstant() {
+		return fmt.Errorf("could not find solution for %q", goal)
 	}
 
-	for len(q) > 0 {
-		// pop
-		n := q[0]
-		q = q[1:]
-
-		// compute
-		instr := instrsMap[n.Name][n.Index]
-		v, ok := instr.Compute(locMap)
-		if !ok {
-			panic("out of order error")
-		}
-		locMap[n.Name] = v
-
-		// find new ready nodes
-		for _, dependent := range dependMap[n.Name] {
-			if seen[dependent.Name] {
-				continue
-			}
-
-			inDegs[dependent.Name][dependent.Index] = inDegs[dependent.Name][dependent.Index] - 1
-			if inDegs[dependent.Name][dependent.Index] == 0 {
-				// ready to compute
-				q = append(q, dependent)
-				seen[dependent.Name] = true
-			}
-		}
+	if !(sol.Constant.X.IsInt() && sol.Constant.Y.IsInt()) {
+		return fmt.Errorf("solution %v, %v is not an integer", sol.Constant.X, sol.Constant.Y)
 	}
 
-	return locMap
-}
-
-func findInstrIndex(node string, degs []int) (InstructionIndex, bool) {
-	for i, deg := range degs {
-		if deg == 0 {
-			return InstructionIndex{Name: node, Index: i}, true
-		}
-	}
-	return InstructionIndex{}, false
-}
-
-func drawAll(locMap LocationMap, w, wf io.Writer) error {
-	if len(locMap) < 1 {
-		return errors.New("nothing to draw")
-	}
-
-	// find boundaries
-	minX, minY, maxX, maxY := math.MaxInt, math.MaxInt, math.MinInt, math.MinInt
-	for _, v := range locMap {
-		if v.X < minX {
-			minX = v.X
-		}
-		if v.X > maxX {
-			maxX = v.X
-		}
-		if v.Y < minY {
-			minY = v.Y
-		}
-		if v.Y > maxY {
-			maxY = v.Y
-		}
-	}
-	fmt.Fprintf(w, "offset %d,%d\n", minX, minY)
-
-	img := image.NewGray(image.Rect(minX, minY, maxX, maxY))
-	draw.Draw(img, img.Bounds(), &image.Uniform{color.Gray{255}}, image.Point{}, draw.Src)
-
-	stamp := makeStamp(20)
-	for _, v := range locMap {
-		stamp(img, image.Pt(v.X, v.Y))
-	}
-
-	if err := png.Encode(wf, img); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func makeStamp(sideLength int) func(dst draw.Image, at image.Point) {
-	sprite := image.NewRGBA(image.Rect(-sideLength, -sideLength, sideLength+1, sideLength+1))
-
-	for x := -sideLength; x <= sideLength; x++ {
-		for y := -sideLength; y <= sideLength; y++ {
-			if x != 0 || y != 0 {
-				sprite.Set(x, y, color.RGBA{0, 0, 0, 255})
-			}
-		}
-	}
-
-	return func(dst draw.Image, at image.Point) {
-		r := sprite.Bounds().Add(at)
-		draw.Draw(dst, r, sprite, sprite.Bounds().Min, draw.Over)
-	}
-}
-
-func solve(r io.Reader, w, wf io.Writer) error {
-	instrsMap, err := parseInput(r)
-	if err != nil {
-		return err
-	}
-	locMap := searchAll(instrsMap)
-	if err := drawAll(locMap, w, wf); err != nil {
-		return err
-	}
+	fmt.Fprintf(w, "%d,%d\n", sol.Constant.X.Num(), sol.Constant.Y.Num())
 	return nil
 }
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "not enough arguments")
-		os.Exit(1)
-	}
-	f, err := os.Create(os.Args[1])
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	if err := solve(os.Stdin, os.Stdout, f); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	if err := f.Close(); err != nil {
+	if err := solve(os.Stdin, os.Stdout, "X"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
